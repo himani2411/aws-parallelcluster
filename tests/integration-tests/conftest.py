@@ -1601,14 +1601,15 @@ def scaling_odcr_stack(
     vpc_stack: CfnVpcStack,
 ):
     """
-    Stack to deploy a capacity reservation group containing 2 ODCRs used when testing scaling involving 1000+ instances
+    Stack to deploy a capacity reservation group containing 2 ODCRs (default instance type c5.large).
+    Used when testing scaling involving 1000+ instances and when removing an ODCR from a live cluster.
     A single ODCR has a limit of 1000 instances.
     The number of nodes needed is distributed evenly between the 2 ODCRs.
     TODO: Allow the caller to reserve more than 2000 instances (i.e. more than 2 ODCRs).
     """
     odcr_stack: Union[CfnStack, None] = None
 
-    def _scaling_odcr_stack(instances_count: int):
+    def _scaling_odcr_stack(instances_count: int, instance_type: str = "c5.large"):
         nonlocal odcr_stack
 
         logging.info("Setting up the ODCR stack for scaling with special cases")
@@ -1624,7 +1625,7 @@ def scaling_odcr_stack(
             AvailabilityZone=default_public_az,
             InstanceCount=first_odcr_instances_count,
             InstancePlatform=instance_platform,
-            InstanceType="c5.large",
+            InstanceType=instance_type,
             InstanceMatchCriteria="targeted",
         )
         scaling_odcr_b = ec2.CapacityReservation(
@@ -1632,7 +1633,7 @@ def scaling_odcr_stack(
             AvailabilityZone=default_public_az,
             InstanceCount=instances_count - first_odcr_instances_count,
             InstancePlatform=instance_platform,
-            InstanceType="c5.large",
+            InstanceType=instance_type,
             InstanceMatchCriteria="targeted",
         )
 
