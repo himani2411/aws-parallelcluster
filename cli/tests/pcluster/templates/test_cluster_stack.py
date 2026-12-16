@@ -1110,7 +1110,7 @@ def test_login_nodes_traffic_management_resources_values_properties(
 def test_cloudwatch_agent_permissions(
     mocker, test_datadir, cw_logs_enabled, existing_log_group_name, expected_log_group_name
 ):
-    """Verify that only the head node role gets CloudWatchAgentServerPolicy, the others get scoped statements."""
+    """Verify that no node role gets CloudWatchAgentServerPolicy and that they all get the scoped statements."""
     mock_aws_api(mocker, mock_instance_type_info=False)
     mocker.patch("pcluster.aws.ec2.Ec2Client.get_instance_type_info", side_effect=_mock_instance_type_info)
     mock_bucket(mocker)
@@ -1126,7 +1126,6 @@ def test_cloudwatch_agent_permissions(
         log_group_name=existing_log_group_name,
     )
 
-    cw_agent_managed_policy_arn = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
     expected_cw_agent_statements = (
         get_expected_cloudwatch_agent_policy_statements(expected_log_group_name) if cw_logs_enabled else []
     )
@@ -1135,23 +1134,16 @@ def test_cloudwatch_agent_permissions(
         statements = template["Resources"][policies_id]["Properties"]["PolicyDocument"]["Statement"]
         return [statement for statement in statements if statement.get("Sid", "").startswith("CloudWatchAgent")]
 
-    # Head node: the managed policy is attached when CloudWatch logs are enabled, no scoped statements are added
-    expected_head_node_managed_policy_arns = [cw_agent_managed_policy_arn] if cw_logs_enabled else []
-    IamRoleAssertion(expected_head_node_managed_policy_arns).assert_iam_role_properties(
-        generated_template, "RoleHeadNode"
-    )
-    assert_that(_get_cw_agent_statements(generated_template, "ParallelClusterPoliciesHeadNode")).is_empty()
-
-    # Compute and login nodes: the managed policy is never attached, scoped statements are added if logs are enabled
+    # Head, compute and login nodes: the managed policy is never attached,
+    # the scoped statements are added only if CloudWatch logs are enabled
+    templates_by_suffix = {"HeadNode": generated_template}
     for suffix in ["15b342af42246b70", "A50bdea9651dc48c"]:
+        templates_by_suffix[suffix] = get_asset_content_with_resource_name(cdk_assets, f"Role{suffix}")
+    for suffix, template in templates_by_suffix.items():
         role_id = f"Role{suffix}"
         policies_id = f"ParallelClusterPolicies{suffix}"
-        IamRoleAssertion(expected_managed_policy_arns=[]).assert_iam_role_properties(
-            get_asset_content_with_resource_name(cdk_assets, role_id), role_id
-        )
-        assert_that(
-            _get_cw_agent_statements(get_asset_content_with_resource_name(cdk_assets, policies_id), policies_id)
-        ).is_equal_to(expected_cw_agent_statements)
+        IamRoleAssertion(expected_managed_policy_arns=[]).assert_iam_role_properties(template, role_id)
+        assert_that(_get_cw_agent_statements(template, policies_id)).is_equal_to(expected_cw_agent_statements)
 
 
 @pytest.mark.parametrize(

@@ -53,7 +53,6 @@ from pcluster.utils import (
     get_installed_version,
     get_needed_ultraserver_capacity_block_statuses,
     get_resource_name_from_resource_arn,
-    policy_name_to_arn,
     split_resource_prefix,
 )
 
@@ -415,10 +414,6 @@ def has_ultraserver_instance(cr_target):
 class NodeIamResourcesBase(Construct):
     """Abstract construct defining IAM resources for a cluster node."""
 
-    # When True, the CloudWatch agent permissions are granted through the managed policy CloudWatchAgentServerPolicy.
-    # When False, they are granted through inline statements scoped to the cluster log group.
-    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = True
-
     def __init__(
         self,
         scope: Construct,
@@ -483,9 +478,9 @@ class NodeIamResourcesBase(Construct):
         role_path, role_name = add_cluster_iam_resource_prefix(
             self._config.cluster_name, self._config, name, iam_type="AWS::IAM::Role"
         )
+        # The CloudWatch agent permissions are granted by the statements of _build_cloudwatch_agent_policy,
+        # scoped to the cluster log group, instead of the managed policy CloudWatchAgentServerPolicy.
         additional_iam_policies = set(node.iam.additional_iam_policy_arns)
-        if self._config.monitoring.logs.cloud_watch.enabled and self._USE_CLOUDWATCH_AGENT_MANAGED_POLICY:
-            additional_iam_policies.add(policy_name_to_arn("CloudWatchAgentServerPolicy"))
         return iam.CfnRole(
             Stack.of(self),
             name,
@@ -703,12 +698,14 @@ class HeadNodeIamResources(NodeIamResourcesBase):
         shared_storage_infos: dict,
         name: str,
         cluster_bucket: S3Bucket,
+        log_group_name: str = None,
     ):
         self._cluster_bucket = cluster_bucket
+        self._log_group_name = log_group_name
         super().__init__(scope, id, config, node, shared_storage_infos, name)
 
     def _build_policy(self) -> List[iam.PolicyStatement]:
-        policy = [
+        policy = self._build_cloudwatch_agent_policy(self._log_group_name) + [
             iam.PolicyStatement(
                 sid="Ec2",
                 actions=[
@@ -996,8 +993,6 @@ class HeadNodeIamResources(NodeIamResourcesBase):
 class LoginNodesIamResources(NodeIamResourcesBase):
     """Construct defining IAM resources for a login node."""
 
-    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = False
-
     def __init__(
         self,
         scope: Construct,
@@ -1095,8 +1090,6 @@ class LoginNodesIamResources(NodeIamResourcesBase):
 
 class ComputeNodeIamResources(NodeIamResourcesBase):
     """Construct defining IAM resources for a compute node."""
-
-    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = False
 
     def __init__(
         self,

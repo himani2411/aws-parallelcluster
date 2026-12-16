@@ -12,8 +12,8 @@ CHANGELOG
 
 **CHANGES**
 - Remove support for Python 3.9 in the `pcluster` CLI, which is in end of life.
-- Restrict the CloudWatch agent permissions of compute and login node roles to the cluster log group, replacing the
-  `CloudWatchAgentServerPolicy` managed policy with an inline policy, following the least privilege principle.
+- Restrict the CloudWatch agent permissions of head, compute and login node roles to the cluster log group, replacing
+  the `CloudWatchAgentServerPolicy` managed policy with an inline policy, following the least privilege principle.
 
 **BUG FIXES**
 - Fix `update-cluster` failing with an unhandled exception when changing a shared storage `MountDir` with running nodes.
