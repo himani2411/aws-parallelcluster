@@ -415,6 +415,10 @@ def has_ultraserver_instance(cr_target):
 class NodeIamResourcesBase(Construct):
     """Abstract construct defining IAM resources for a cluster node."""
 
+    # When True, the CloudWatch agent permissions are granted through the managed policy CloudWatchAgentServerPolicy.
+    # When False, they are granted through inline statements scoped to the cluster log group.
+    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = True
+
     def __init__(
         self,
         scope: Construct,
@@ -480,7 +484,7 @@ class NodeIamResourcesBase(Construct):
             self._config.cluster_name, self._config, name, iam_type="AWS::IAM::Role"
         )
         additional_iam_policies = set(node.iam.additional_iam_policy_arns)
-        if self._config.monitoring.logs.cloud_watch.enabled:
+        if self._config.monitoring.logs.cloud_watch.enabled and self._USE_CLOUDWATCH_AGENT_MANAGED_POLICY:
             additional_iam_policies.add(policy_name_to_arn("CloudWatchAgentServerPolicy"))
         return iam.CfnRole(
             Stack.of(self),
@@ -619,6 +623,68 @@ class NodeIamResourcesBase(Construct):
 
     def _format_arn(self, **kwargs):
         return Stack.of(self).format_arn(**kwargs)
+
+    def _build_cloudwatch_agent_policy(self, log_group_name: str) -> List[iam.PolicyStatement]:
+        """
+        Return the statements required by the CloudWatch agent, with logs permissions scoped to the cluster log group.
+
+        They replicate the managed policy CloudWatchAgentServerPolicy, except for the logs write actions,
+        which are restricted to the given log group instead of every log group in the account.
+        Return no statement when CloudWatch logging is disabled.
+        """
+        if not self._config.is_cw_logging_enabled:
+            return []
+        if not log_group_name:
+            raise ValueError("The cluster log group name is required when CloudWatch logging is enabled.")
+        log_group_arn = self._format_arn(
+            service="logs",
+            resource="log-group",
+            arn_format=ArnFormat.COLON_RESOURCE_NAME,
+            resource_name=log_group_name,
+        )
+        return [
+            iam.PolicyStatement(
+                sid="CloudWatchAgentMetrics",
+                actions=[
+                    "cloudwatch:PutMetricData",
+                    "cloudwatch:PutProfileRecords",
+                    "ec2:DescribeTags",
+                    "ec2:DescribeVolumes",
+                    "xray:GetSamplingRules",
+                    "xray:GetSamplingStatisticSummaries",
+                    "xray:GetSamplingTargets",
+                    "xray:PutTelemetryRecords",
+                    "xray:PutTraceSegments",
+                ],
+                effect=iam.Effect.ALLOW,
+                resources=["*"],
+            ),
+            iam.PolicyStatement(
+                sid="CloudWatchAgentDescribeLogGroups",
+                actions=["logs:DescribeLogGroups"],
+                effect=iam.Effect.ALLOW,
+                resources=["*"],
+            ),
+            iam.PolicyStatement(
+                sid="CloudWatchAgentClusterLogGroup",
+                actions=[
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:DescribeLogStreams",
+                    "logs:PutLogEvents",
+                    "logs:PutRetentionPolicy",
+                ],
+                effect=iam.Effect.ALLOW,
+                # The second ARN matches the log streams of the log group and the log group ARN with the ":*" suffix.
+                resources=[log_group_arn, f"{log_group_arn}:*"],
+            ),
+            iam.PolicyStatement(
+                sid="CloudWatchAgentSSMParameters",
+                actions=["ssm:GetParameter"],
+                effect=iam.Effect.ALLOW,
+                resources=[self._format_arn(service="ssm", resource="parameter/AmazonCloudWatch-*")],
+            ),
+        ]
 
     @abc.abstractmethod
     def _build_policy(self) -> List[iam.PolicyStatement]:
@@ -930,6 +996,8 @@ class HeadNodeIamResources(NodeIamResourcesBase):
 class LoginNodesIamResources(NodeIamResourcesBase):
     """Construct defining IAM resources for a login node."""
 
+    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = False
+
     def __init__(
         self,
         scope: Construct,
@@ -939,12 +1007,14 @@ class LoginNodesIamResources(NodeIamResourcesBase):
         shared_storage_infos: dict,
         name: str,
         auto_scaling_group_name: str,
+        log_group_name: str = None,
     ):
         self._auto_scaling_group_name = auto_scaling_group_name
+        self._log_group_name = log_group_name
         super().__init__(scope, id, config, node, shared_storage_infos, name)
 
     def _build_policy(self) -> List[iam.PolicyStatement]:
-        return [
+        return self._build_cloudwatch_agent_policy(self._log_group_name) + [
             iam.PolicyStatement(
                 sid="Ec2",
                 actions=["ec2:DescribeInstanceAttribute"],
@@ -1026,6 +1096,8 @@ class LoginNodesIamResources(NodeIamResourcesBase):
 class ComputeNodeIamResources(NodeIamResourcesBase):
     """Construct defining IAM resources for a compute node."""
 
+    _USE_CLOUDWATCH_AGENT_MANAGED_POLICY = False
+
     def __init__(
         self,
         scope: Construct,
@@ -1034,11 +1106,13 @@ class ComputeNodeIamResources(NodeIamResourcesBase):
         node: Union[HeadNode, BaseQueue, LoginNodesPool],
         shared_storage_infos: dict,
         name: str,
+        log_group_name: str = None,
     ):
+        self._log_group_name = log_group_name
         super().__init__(scope, id, config, node, shared_storage_infos, name)
 
     def _build_policy(self) -> List[iam.PolicyStatement]:
-        return [
+        return self._build_cloudwatch_agent_policy(self._log_group_name) + [
             iam.PolicyStatement(
                 sid="Ec2",
                 actions=[
